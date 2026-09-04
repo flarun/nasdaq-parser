@@ -51,29 +51,31 @@ fn main() -> std::io::Result<()> {
             // Parse the 11-byte header
             let header = parse_header(&msg_bytes[0..11]);
             
-            // 0x41 is 'A' (Add Order). Length must be exactly 36 bytes.
-            if header.msg_type == 0x41 && msg_len == 36 {
-                let add_msg = parse_add_order(msg_bytes);
-                let order = Order {
-                    order_reference_number: add_msg.order_reference_number,
-                    shares: add_msg.shares,
-                    price: add_msg.price,
-                    is_buy: add_msg.is_buy,
-                };
-                lob.process_add_order(order);
-                add_order_count += 1;
-            } 
-            // 0x44 is 'D' (Order Delete). Length must be exactly 19 bytes.
-            else if header.msg_type == 0x44 && msg_len == 19 {
-                let del_msg = parse_order_delete(msg_bytes);
-                lob.process_delete_order(del_msg.order_reference_number);
-                delete_order_count += 1;
-            }
-            // 0x45 is 'E' (Order Executed). Length must be exactly 31 bytes.
-            else if header.msg_type == 0x45 && msg_len == 31 {
-                let exec_msg = parse_order_execute(msg_bytes);
-                lob.process_execute_order(exec_msg.order_reference_number, exec_msg.executed_shares);
-                execute_order_count += 1;
+            // We can match directly on the ASCII byte representations
+            match (header.msg_type, msg_len) {
+                (b'A', 36) => {
+                    let add_msg = parse_add_order(msg_bytes);
+                    lob.process_add_order(Order {
+                        order_reference_number: add_msg.order_reference_number,
+                        shares: add_msg.shares,
+                        price: add_msg.price,
+                        is_buy: add_msg.is_buy,
+                    });
+                    add_order_count += 1;
+                }
+                (b'D', 19) => {
+                    let del_msg = parse_order_delete(msg_bytes);
+                    lob.process_delete_order(del_msg.order_reference_number);
+                    delete_order_count += 1;
+                }
+                (b'E', 31) => {
+                    let exec_msg = parse_order_execute(msg_bytes);
+                    lob.process_execute_order(exec_msg.order_reference_number, exec_msg.executed_shares);
+                    execute_order_count += 1;
+                }
+                _ => {
+                    // Ignore all other message types for now
+                }
             }
             
             message_count += 1;

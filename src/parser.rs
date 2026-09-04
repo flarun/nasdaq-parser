@@ -94,3 +94,17 @@ pub fn parse_order_execute(bytes: &[u8]) -> OrderExecutedMessage {
         executed_shares,
     }
 }
+
+#[derive(Debug)]
+pub struct OrderCancelMessage {
+    pub order_reference_number: u64,
+    pub canceled_shares: u32,
+}
+
+#[inline(always)]
+pub fn parse_order_cancel(bytes: &[u8]) -> OrderCancelMessage {
+    OrderCancelMessage {
+        order_reference_number: u64::from_be_bytes(bytes[11..19].try_into().unwrap()),
+        canceled_shares: u32::from_be_bytes(bytes[19..23].try_into().unwrap()),
+    }
+}

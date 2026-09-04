@@ -52,4 +52,14 @@ impl LimitOrderBook {
             }
         }
     }
-} // <-- This is where the closing brace belongs!
+
+    pub fn process_cancel_order(&mut self, order_ref: u64, canceled_shares: u32) {
+        if let Some(order) = self.resting_orders.get_mut(&order_ref) {
+            if order.shares <= canceled_shares {
+                self.resting_orders.remove(&order_ref);
+            } else {
+                order.shares -= canceled_shares;
+            }
+        }
+    }
+  }

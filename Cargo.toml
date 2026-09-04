@@ -1,0 +1,21 @@
+[package]
+name = "nasdaq-parser"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# We use memmap2 to read massive 10GB+ ITCH files without loading them into RAM
+memmap2 = "0.9" 
+# Byteorder helps with fast, endian-safe integer parsing (ITCH is Big Endian)
+byteorder = "1.5"
+
+[dev-dependencies]
+# Criterion is the gold standard for Rust micro-benchmarking
+criterion = "0.5"
+
+# --- COMPILER OPTIMIZATIONS ---
+[profile.release]
+opt-level = 3        # Maximum optimization
+lto = "fat"          # Link-time optimization (slower compile, much faster binary)
+codegen-units = 1    # Compile as a single unit for maximum inlining
+panic = "abort"      # Remove panic unwinding overhead

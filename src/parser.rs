@@ -108,3 +108,24 @@ pub fn parse_order_cancel(bytes: &[u8]) -> OrderCancelMessage {
         canceled_shares: u32::from_be_bytes(bytes[19..23].try_into().unwrap()),
     }
 }
+
+#[derive(Debug)]
+pub struct OrderExecutedWithPriceMessage {
+    pub order_reference_number: u64,
+    pub executed_shares: u32,
+    pub execution_price: u32,
+}
+
+/// Parses the 36-byte 'Order Executed With Price' message
+#[inline(always)]
+pub fn parse_order_execute_with_price(bytes: &[u8]) -> OrderExecutedWithPriceMessage {
+    let order_reference_number = u64::from_be_bytes(bytes[11..19].try_into().unwrap());
+    let executed_shares = u32::from_be_bytes(bytes[19..23].try_into().unwrap());
+    let execution_price = u32::from_be_bytes(bytes[32..36].try_into().unwrap());
+
+    OrderExecutedWithPriceMessage {
+        order_reference_number,
+        executed_shares,
+        execution_price,
+    }
+}

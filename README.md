@@ -1,14 +1,21 @@
 # NASDAQ ITCH 5.0 Parser
 
-A zero-allocation, high-throughput Rust parser for the NASDAQ TotalView-ITCH 5.0 protocol and local Limit Order Book (LOB) reconstruction.
+A zero-allocation, high-throughput Rust parser for the NASDAQ TotalView-ITCH 5.0 protocol and local Limit Order Book (LOB) reconstruction, with per-symbol price ladders, trade statistics and a small CLI.
 
-## Architecture
+## Features
 
-- **Zero-Copy Deserialization:** Direct bitwise payload extraction from memory-mapped files (`memmap2`).
-- **State Management:** Active LOB pruning via Execute (E), Delete (D), and Cancel (X) message handling to prevent hot-path heap allocations.
-- **Performance:** Sustains ~15-20M messages/second on a single core.
+- **Zero-Copy Deserialization:** Direct bitwise payload extraction from memory-mapped files (`memmap2`). Every decoder is length-checked (`parser::decode`), so a corrupt frame can never read out of bounds.
+- **Full order lifecycle:** Add (`A`), Add with MPID (`F`), Execute (`E`), Execute with Price (`C`), Cancel (`X`), Delete (`D`), **Replace (`U`)**, non-cross Trade (`P`) and Stock Directory (`R`).
+- **Per-symbol price-level book:** Aggregated shares/orders per price on both sides, with best bid/offer, spread and depth queries.
+- **Correct share accounting:** Resting buy/sell share totals are decremented on fills, cancels, deletes and replaces. `LimitOrderBook::verify()` recomputes every level from the raw orders to prove the incremental state is consistent.
+- **Trade statistics:** Traded shares, notional and VWAP per symbol. Non-printable executions remove liquidity but are excluded from volume, as the spec requires.
+- **Fast order map:** A locality-preserving hasher for order reference numbers keeps sequential references in neighbouring buckets (about 2.4-3.8x faster than a scattering hash on multi-million-order maps in my synthetic benchmarks).
+- **Truncation detection:** A file that ends mid-message is reported instead of silently misparsed.
+- **Synthetic data generator:** Create valid ITCH streams of any size, so tests and benchmarks need no multi-gigabyte NASDAQ file.
 
 ## Usage
+
+### Real NASDAQ data
 
 1. Place your extracted binary ITCH 5.0 file in `data/sample.ITCH_50`.
 2. Run the release build (requires LLVM optimizations for target throughput):
@@ -16,3 +23,77 @@ A zero-allocation, high-throughput Rust parser for the NASDAQ TotalView-ITCH 5.0
 ```bash
 cargo run --release
 ```
+
+### No sample file? Generate one
+
+```bash
+cargo run --release -- --generate data/synthetic.itch --messages 5000000
+cargo run --release -- data/synthetic.itch --symbol AAPL --depth 5 --verify
+```
+
+### CLI options
+
+```
+nasdaq-parser [FILE] [OPTIONS]
+nasdaq-parser --generate FILE [--messages N] [--seed N]
+
+    --top N              Show the top N symbols by traded volume (default: 10)
+    --symbol TICKER      Print order book depth for TICKER after the replay
+    --depth N            Price levels per side to print with --symbol (default: 5)
+    --capacity N         Pre-allocate room for N resting orders
+                         (default: file size / 40, capped at 10,000,000)
+    --verify             Cross-check all price levels against the raw orders
+    --generate FILE      Write a synthetic ITCH stream instead of parsing
+    --messages N         Message count for --generate (default: 5,000,000)
+    --seed N             RNG seed for --generate (default: 1)
+```
+
+## Library use
+
+```rust
+use nasdaq_parser::{book::LimitOrderBook, engine::replay};
+
+let data = std::fs::read("data/sample.ITCH_50")?;
+let mut book = LimitOrderBook::with_capacity(1_000_000);
+let stats = replay(&data, &mut book);
+
+if let Some((_, aapl)) = book.find_symbol("AAPL") {
+    println!("{:?} / {:?}", aapl.best_bid(), aapl.best_ask());
+}
+```
+
+## Architecture
+
+| Module | Responsibility |
+| --- | --- |
+| `parser` | Frame iterator, checked `decode()` and the unchecked `parse_*` fast path |
+| `book` | Global order map + per-symbol bid/ask ladders and statistics |
+| `engine` | Replays a byte stream into a book and returns `ReplayStats` |
+| `fasthash` | Locality-preserving hasher for order reference numbers |
+| `synth` | ITCH encoder and deterministic synthetic stream generator |
+
+Supported messages and their wire lengths:
+
+| Type | Message | Bytes |
+| --- | --- | --- |
+| `R` | Stock Directory | 39 |
+| `A` / `F` | Add Order / with MPID | 36 / 40 |
+| `E` | Order Executed | 31 |
+| `C` | Order Executed With Price | 36 |
+| `X` | Order Cancel | 23 |
+| `D` | Order Delete | 19 |
+| `U` | Order Replace | 35 |
+| `P` | Trade (non-cross) | 44 |
+
+All other message types are counted as `ignored`. Prices are integers with 4 implied decimal places.
+
+## Testing and benchmarks
+
+```bash
+cargo test            # unit tests, doc test and an end-to-end check against an independent model
+cargo bench           # criterion: decode-only vs. full replay into the book
+```
+
+The end-to-end test generates 200k messages, replays them, and checks the final order count, share totals and every price level against the generator's own bookkeeping.
+
+Throughput depends heavily on your CPU and on the order-flow pattern (random access over a very large live order set is the worst case). Run `cargo bench` to measure your machine.

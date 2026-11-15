@@ -1,17 +1,20 @@
 [package]
 name = "nasdaq-parser"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+description = "Zero-copy NASDAQ TotalView-ITCH 5.0 parser with per-symbol limit order book reconstruction"
 
 [dependencies]
 # We use memmap2 to read massive 10GB+ ITCH files without loading them into RAM
-memmap2 = "0.9" 
-# Byteorder helps with fast, endian-safe integer parsing (ITCH is Big Endian)
-byteorder = "1.5"
+memmap2 = "0.9"
 
 [dev-dependencies]
 # Criterion is the gold standard for Rust micro-benchmarking
 criterion = "0.5"
+
+[[bench]]
+name = "replay"
+harness = false
 
 # --- COMPILER OPTIMIZATIONS ---
 [profile.release]

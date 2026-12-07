@@ -1,13 +1,14 @@
 // src/main.rs
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use memmap2::MmapOptions;
-use nasdaq_parser::book::LimitOrderBook;
-use nasdaq_parser::engine::replay_with_progress;
+use nasdaq_parser::book::{Level, LimitOrderBook, SymbolStats};
+use nasdaq_parser::engine::{replay_with_progress, ReplayStats};
 use nasdaq_parser::{format_price, synth};
 
 const DEFAULT_FILE: &str = "data/sample.ITCH_50";
@@ -30,6 +31,7 @@ OPTIONS:
     --capacity N         Pre-allocate room for N resting orders
                          (default: file size / 40, capped at 10,000,000)
     --verify             Cross-check all price levels against the raw orders at the end
+    --export FILE        Export replay statistics and the full book (.json or .csv)
     --generate FILE      Write a synthetic ITCH stream to FILE instead of parsing
     --messages N         Message count for --generate (default: 5,000,000)
     --seed N             RNG seed for --generate (default: 1)
@@ -50,9 +52,33 @@ struct Config {
     depth: usize,
     capacity: Option<usize>,
     verify: bool,
+    export: Option<ExportTarget>,
     generate: Option<String>,
     messages: u64,
     seed: u64,
+}
+
+struct ExportTarget {
+    path: String,
+    format: ExportFormat,
+}
+
+#[derive(Clone, Copy)]
+enum ExportFormat {
+    Csv,
+    Json,
+}
+
+impl ExportFormat {
+    fn from_path(path: &str) -> Result<Self, String> {
+        match Path::new(path).extension().and_then(|ext| ext.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("csv") => Ok(Self::Csv),
+            Some(ext) if ext.eq_ignore_ascii_case("json") => Ok(Self::Json),
+            _ => Err(format!(
+                "unsupported export format for '{path}'; use a .csv or .json file"
+            )),
+        }
+    }
 }
 
 fn parse_args_from(args: impl Iterator<Item = String>) -> Result<CliAction, String> {
@@ -63,6 +89,7 @@ fn parse_args_from(args: impl Iterator<Item = String>) -> Result<CliAction, Stri
         depth: 5,
         capacity: None,
         verify: false,
+        export: None,
         generate: None,
         messages: 5_000_000,
         seed: 1,
@@ -91,6 +118,11 @@ fn parse_args_from(args: impl Iterator<Item = String>) -> Result<CliAction, Stri
             "--depth" => cfg.depth = value(&mut args, "--depth")?,
             "--capacity" => cfg.capacity = Some(value(&mut args, "--capacity")?),
             "--verify" => cfg.verify = true,
+            "--export" => {
+                let path: String = value(&mut args, "--export")?;
+                let format = ExportFormat::from_path(&path)?;
+                cfg.export = Some(ExportTarget { path, format });
+            }
             "--generate" => cfg.generate = Some(value(&mut args, "--generate")?),
             "--messages" => cfg.messages = value(&mut args, "--messages")?,
             "--seed" => cfg.seed = value(&mut args, "--seed")?,
@@ -104,8 +136,8 @@ fn parse_args_from(args: impl Iterator<Item = String>) -> Result<CliAction, Stri
             }
         }
     }
-    if cfg.generate.is_some() && file_provided {
-        return Err("input FILE cannot be used with --generate".to_string());
+    if cfg.generate.is_some() && (file_provided || cfg.export.is_some()) {
+        return Err("--generate cannot be combined with an input FILE or --export".to_string());
     }
     Ok(CliAction::Run(cfg))
 }
@@ -246,11 +278,240 @@ fn run_parse(cfg: &Config) -> std::io::Result<ExitCode> {
         }
     }
 
+    if let Some(export) = &cfg.export {
+        write_export(export, &cfg.file, &stats, &lob)?;
+        println!("\nWrote replay export to '{}'", export.path);
+    }
+
     Ok(if stats.truncated {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     })
+}
+
+fn write_export(
+    export: &ExportTarget,
+    input_path: &str,
+    stats: &ReplayStats,
+    book: &LimitOrderBook,
+) -> io::Result<()> {
+    let path = Path::new(&export.path);
+    if let (Ok(input), Ok(output)) = (Path::new(input_path).canonicalize(), path.canonicalize()) {
+        if input == output {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "export path must not overwrite the input file",
+            ));
+        }
+    }
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut out = BufWriter::new(File::create(path)?);
+    match export.format {
+        ExportFormat::Csv => write_csv_export(&mut out, stats, book)?,
+        ExportFormat::Json => write_json_export(&mut out, stats, book)?,
+    }
+    out.flush()
+}
+
+fn write_json_export(
+    out: &mut impl Write,
+    stats: &ReplayStats,
+    book: &LimitOrderBook,
+) -> io::Result<()> {
+    writeln!(out, "{{")?;
+    write!(out, "  \"version\": ")?;
+    serde_json::to_writer(&mut *out, env!("CARGO_PKG_VERSION"))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    writeln!(out, ",\n  \"price_scale\": 10000,")?;
+    writeln!(out, "  \"replay\": {{")?;
+    writeln!(out, "    \"messages\": {},", stats.messages)?;
+    writeln!(out, "    \"stock_directory\": {},", stats.stock_directory)?;
+    writeln!(out, "    \"add_orders\": {},", stats.add_orders)?;
+    writeln!(out, "    \"cancel_orders\": {},", stats.cancel_orders)?;
+    writeln!(out, "    \"delete_orders\": {},", stats.delete_orders)?;
+    writeln!(out, "    \"execute_orders\": {},", stats.execute_orders)?;
+    writeln!(out, "    \"replace_orders\": {},", stats.replace_orders)?;
+    writeln!(out, "    \"trades\": {},", stats.trades)?;
+    writeln!(out, "    \"ignored\": {},", stats.ignored)?;
+    writeln!(
+        out,
+        "    \"unknown_order_refs\": {},",
+        stats.unknown_order_refs
+    )?;
+    writeln!(out, "    \"truncated\": {}", stats.truncated)?;
+    writeln!(out, "  }},")?;
+    writeln!(out, "  \"book\": {{")?;
+    writeln!(
+        out,
+        "    \"resting_orders\": {},",
+        book.resting_orders.len()
+    )?;
+    writeln!(
+        out,
+        "    \"resting_buy_shares\": {},",
+        book.total_buy_shares
+    )?;
+    writeln!(
+        out,
+        "    \"resting_sell_shares\": {}",
+        book.total_sell_shares
+    )?;
+    writeln!(out, "  }},")?;
+    writeln!(out, "  \"symbols\": [")?;
+
+    for (symbol_index, (locate, symbol)) in book.symbols().enumerate() {
+        if symbol_index > 0 {
+            writeln!(out, ",")?;
+        }
+        write!(out, "    {{\"stock_locate\": {locate}, \"symbol\": ")?;
+        serde_json::to_writer(&mut *out, symbol.symbol())
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        write!(
+            out,
+            ", \"stats\": {{\"adds\": {}, \"trades\": {}, \"traded_shares\": {}, \"notional\": {}, \"vwap\": ",
+            symbol.stats.adds,
+            symbol.stats.trades,
+            symbol.stats.traded_shares,
+            symbol.stats.notional
+        )?;
+        match symbol.stats.vwap() {
+            Some(vwap) => write!(out, "{vwap}")?,
+            None => write!(out, "null")?,
+        }
+        write!(out, "}}, \"bids\": [")?;
+        for (index, (price, level)) in symbol.bids.iter().rev().enumerate() {
+            if index > 0 {
+                write!(out, ", ")?;
+            }
+            write_json_level(out, *price, *level)?;
+        }
+        write!(out, "], \"asks\": [")?;
+        for (index, (price, level)) in symbol.asks.iter().enumerate() {
+            if index > 0 {
+                write!(out, ", ")?;
+            }
+            write_json_level(out, *price, *level)?;
+        }
+        write!(out, "]}}")?;
+    }
+
+    writeln!(out, "\n  ]\n}}")
+}
+
+fn write_json_level(out: &mut impl Write, price: u32, level: Level) -> io::Result<()> {
+    write!(
+        out,
+        "{{\"price\": {price}, \"shares\": {}, \"orders\": {}}}",
+        level.shares, level.orders
+    )
+}
+
+fn write_csv_export(
+    out: &mut impl Write,
+    stats: &ReplayStats,
+    book: &LimitOrderBook,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "version,messages,stock_directory,add_orders,cancel_orders,delete_orders,execute_orders,replace_orders,trades,ignored,unknown_order_refs,truncated,stock_locate,symbol,side,price,shares,orders,adds,traded_shares,notional,vwap"
+    )?;
+
+    for (locate, symbol) in book.symbols() {
+        let mut has_levels = false;
+        for (price, level) in symbol.bids.iter().rev() {
+            write_csv_row(
+                out,
+                stats,
+                locate,
+                symbol.symbol(),
+                "bid",
+                Some((*price, *level)),
+                symbol.stats,
+            )?;
+            has_levels = true;
+        }
+        for (price, level) in &symbol.asks {
+            write_csv_row(
+                out,
+                stats,
+                locate,
+                symbol.symbol(),
+                "ask",
+                Some((*price, *level)),
+                symbol.stats,
+            )?;
+            has_levels = true;
+        }
+        if !has_levels {
+            write_csv_row(out, stats, locate, symbol.symbol(), "", None, symbol.stats)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_csv_row(
+    out: &mut impl Write,
+    replay: &ReplayStats,
+    locate: u16,
+    symbol: &str,
+    side: &str,
+    level: Option<(u32, Level)>,
+    stats: SymbolStats,
+) -> io::Result<()> {
+    write!(out, "{},", env!("CARGO_PKG_VERSION"))?;
+    write!(
+        out,
+        "{},{},{},{},{},{},{},{},{},{},{},{},",
+        replay.messages,
+        replay.stock_directory,
+        replay.add_orders,
+        replay.cancel_orders,
+        replay.delete_orders,
+        replay.execute_orders,
+        replay.replace_orders,
+        replay.trades,
+        replay.ignored,
+        replay.unknown_order_refs,
+        replay.truncated,
+        locate
+    )?;
+    write_csv_field(out, symbol)?;
+    write!(out, ",{side},")?;
+    if let Some((price, level)) = level {
+        write!(out, "{price},{},{}", level.shares, level.orders)?;
+    } else {
+        write!(out, ",,")?;
+    }
+    write!(
+        out,
+        ",{},{},{},{},{}",
+        stats.adds,
+        stats.trades,
+        stats.traded_shares,
+        stats.notional,
+        stats
+            .vwap()
+            .map_or_else(String::new, |vwap| format!("{vwap:.4}"))
+    )?;
+    writeln!(out)
+}
+
+fn write_csv_field(out: &mut impl Write, field: &str) -> io::Result<()> {
+    if field
+        .bytes()
+        .any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n'))
+    {
+        write!(out, "\"{}\"", field.replace('"', "\"\""))
+    } else {
+        out.write_all(field.as_bytes())
+    }
 }
 
 fn print_top_symbols(lob: &LimitOrderBook, top: usize) {
@@ -359,5 +620,57 @@ mod tests {
                 .into_iter()
         )
         .is_err());
+        assert!(parse_args_from(["--export", "book.xml"].map(str::to_string).into_iter()).is_err());
+        assert!(parse_args_from(
+            ["--generate", "out.itch", "--export", "book.json"]
+                .map(str::to_string)
+                .into_iter()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn json_export_contains_replay_and_full_book_data() {
+        let mut book = LimitOrderBook::new();
+        book.set_stock(1, *b"AAPL    ");
+        book.process_add_order(nasdaq_parser::book::Order {
+            order_reference_number: 1,
+            shares: 250,
+            price: 1_234_500,
+            is_buy: true,
+            stock_locate: 1,
+        });
+        let stats = ReplayStats {
+            messages: 3,
+            ..ReplayStats::default()
+        };
+        let mut output = Vec::new();
+
+        write_json_export(&mut output, &stats, &book).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["version"], "0.3.0");
+        assert_eq!(value["replay"]["messages"], 3);
+        assert_eq!(value["symbols"][0]["symbol"], "AAPL");
+        assert_eq!(value["symbols"][0]["bids"][0]["price"], 1_234_500);
+        assert_eq!(value["symbols"][0]["bids"][0]["shares"], 250);
+        assert_eq!(value["symbols"][0]["asks"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn csv_export_quotes_symbol_fields_and_lists_levels() {
+        let mut book = LimitOrderBook::new();
+        book.set_stock(1, *b"AB,C    ");
+        book.process_add_order(nasdaq_parser::book::Order {
+            order_reference_number: 1,
+            shares: 250,
+            price: 12_345,
+            is_buy: true,
+            stock_locate: 1,
+        });
+        let mut output = Vec::new();
+
+        write_csv_export(&mut output, &ReplayStats::default(), &book).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("\"AB,C\",bid,12345,250,1"));
     }
 }

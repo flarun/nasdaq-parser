@@ -9,6 +9,7 @@ A zero-allocation, high-throughput Rust parser for the NASDAQ TotalView-ITCH 5.0
 - **Per-symbol price-level book:** Aggregated shares/orders per price on both sides, with best bid/offer, spread and depth queries.
 - **Correct share accounting:** Resting buy/sell share totals are decremented on fills, cancels, deletes and replaces. `LimitOrderBook::verify()` recomputes every level from the raw orders to prove the incremental state is consistent.
 - **Trade statistics:** Traded shares, notional and VWAP per symbol. Non-printable executions remove liquidity but are excluded from volume, as the spec requires.
+- **Replay exports:** Write replay counters, symbol statistics and all price levels to JSON or CSV.
 - **Fast order map:** A locality-preserving hasher for order reference numbers keeps sequential references in neighbouring buckets (about 2.4-3.8x faster than a scattering hash on multi-million-order maps in my synthetic benchmarks).
 - **Truncation detection:** A file that ends mid-message is reported instead of silently misparsed.
 - **Synthetic data generator:** Create valid ITCH streams of any size, so tests and benchmarks need no multi-gigabyte NASDAQ file.
@@ -44,6 +45,7 @@ nasdaq-parser --version
     --capacity N         Pre-allocate room for N resting orders
                          (default: file size / 40, capped at 10,000,000)
     --verify             Cross-check all price levels against the raw orders
+    --export FILE        Export replay statistics and the full book (.json or .csv)
     --generate FILE      Write a synthetic ITCH stream instead of parsing
     --messages N         Message count for --generate (default: 5,000,000)
     --seed N             RNG seed for --generate (default: 1)
@@ -51,6 +53,17 @@ nasdaq-parser --version
 ```
 
 The parser exits unsuccessfully when an input stream ends in a partial frame.
+
+### Export replay results
+
+Choose the export format with the filename extension:
+
+```bash
+cargo run --release -- data/synthetic.itch --export reports/replay.json
+cargo run --release -- data/synthetic.itch --export reports/replay.csv
+```
+
+JSON contains replay counters, book totals, symbol statistics, and every bid/ask price level. CSV contains one row per price level, with the replay counters and symbol statistics repeated on each row. Prices and notional are integers with 4 implied decimal places; the JSON export includes `price_scale: 10000`. A symbol with no resting levels still gets a CSV row. Truncated replays are marked in the export and still return a failure status.
 
 ## Library use
 

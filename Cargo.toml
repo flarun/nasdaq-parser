@@ -1,6 +1,6 @@
 [package]
 name = "nasdaq-parser"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.82"
 description = "Zero-copy NASDAQ TotalView-ITCH 5.0 parser with per-symbol limit order book reconstruction"
@@ -11,6 +11,7 @@ keywords = ["nasdaq", "itch", "market-data", "order-book"]
 [dependencies]
 # We use memmap2 to read massive 10GB+ ITCH files without loading them into RAM
 memmap2 = "0.9"
+serde_json = "1"
 
 [dev-dependencies]
 # Criterion is the gold standard for Rust micro-benchmarking

@@ -36,6 +36,7 @@ cargo run --release -- data/synthetic.itch --symbol AAPL --depth 5 --verify
 ```
 nasdaq-parser [FILE] [OPTIONS]
 nasdaq-parser --generate FILE [--messages N] [--seed N]
+nasdaq-parser --version
 
     --top N              Show the top N symbols by traded volume (default: 10)
     --symbol TICKER      Print order book depth for TICKER after the replay
@@ -46,7 +47,10 @@ nasdaq-parser --generate FILE [--messages N] [--seed N]
     --generate FILE      Write a synthetic ITCH stream instead of parsing
     --messages N         Message count for --generate (default: 5,000,000)
     --seed N             RNG seed for --generate (default: 1)
+    -V, --version        Print the installed version
 ```
+
+The parser exits unsuccessfully when an input stream ends in a partial frame.
 
 ## Library use
 
@@ -93,6 +97,8 @@ All other message types are counted as `ignored`. Prices are integers with 4 imp
 cargo test            # unit tests, doc test and an end-to-end check against an independent model
 cargo bench           # criterion: decode-only vs. full replay into the book
 ```
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 The end-to-end test generates 200k messages, replays them, and checks the final order count, share totals and every price level against the generator's own bookkeeping.
 

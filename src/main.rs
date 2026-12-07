@@ -33,8 +33,15 @@ OPTIONS:
     --generate FILE      Write a synthetic ITCH stream to FILE instead of parsing
     --messages N         Message count for --generate (default: 5,000,000)
     --seed N             RNG seed for --generate (default: 1)
+    -V, --version        Print version
     -h, --help           Print this help
 ";
+
+enum CliAction {
+    Help,
+    Version,
+    Run(Config),
+}
 
 struct Config {
     file: String,
@@ -48,7 +55,7 @@ struct Config {
     seed: u64,
 }
 
-fn parse_args() -> Result<Option<Config>, String> {
+fn parse_args_from(args: impl Iterator<Item = String>) -> Result<CliAction, String> {
     let mut cfg = Config {
         file: DEFAULT_FILE.to_string(),
         top: 10,
@@ -73,10 +80,12 @@ fn parse_args() -> Result<Option<Config>, String> {
             .map_err(|_| format!("invalid value '{raw}' for {flag}"))
     }
 
-    let mut args = std::env::args().skip(1);
+    let mut file_provided = false;
+    let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-h" | "--help" => return Ok(None),
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
             "--top" => cfg.top = value(&mut args, "--top")?,
             "--symbol" => cfg.symbol = Some(value(&mut args, "--symbol")?),
             "--depth" => cfg.depth = value(&mut args, "--depth")?,
@@ -86,17 +95,34 @@ fn parse_args() -> Result<Option<Config>, String> {
             "--messages" => cfg.messages = value(&mut args, "--messages")?,
             "--seed" => cfg.seed = value(&mut args, "--seed")?,
             flag if flag.starts_with('-') => return Err(format!("unknown option '{flag}'")),
-            path => cfg.file = path.to_string(),
+            path => {
+                if file_provided {
+                    return Err("only one input FILE may be provided".to_string());
+                }
+                cfg.file = path.to_string();
+                file_provided = true;
+            }
         }
     }
-    Ok(Some(cfg))
+    if cfg.generate.is_some() && file_provided {
+        return Err("input FILE cannot be used with --generate".to_string());
+    }
+    Ok(CliAction::Run(cfg))
+}
+
+fn parse_args() -> Result<CliAction, String> {
+    parse_args_from(std::env::args().skip(1))
 }
 
 fn main() -> ExitCode {
     let cfg = match parse_args() {
-        Ok(Some(cfg)) => cfg,
-        Ok(None) => {
+        Ok(CliAction::Run(cfg)) => cfg,
+        Ok(CliAction::Help) => {
             print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(CliAction::Version) => {
+            println!("nasdaq-parser {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Err(e) => {
@@ -220,7 +246,11 @@ fn run_parse(cfg: &Config) -> std::io::Result<ExitCode> {
         }
     }
 
-    Ok(ExitCode::SUCCESS)
+    Ok(if stats.truncated {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn print_top_symbols(lob: &LimitOrderBook, top: usize) {
@@ -292,6 +322,42 @@ fn print_depth(locate: u16, sym: &nasdaq_parser::book::SymbolBook, depth: usize)
         println!("{left}   |   {right}");
     }
     if let Some(spread) = sym.spread() {
-        println!("Spread: {}", format_price(spread.max(0) as u32));
+        println!("Spread: {}", format_signed_price(spread));
+    }
+}
+
+fn format_signed_price(price: i64) -> String {
+    let magnitude = price.unsigned_abs();
+    format!(
+        "{}{}.{:04}",
+        if price < 0 { "-" } else { "" },
+        magnitude / 10_000,
+        magnitude % 10_000
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_prices_preserve_crossed_spreads() {
+        assert_eq!(format_signed_price(125), "0.0125");
+        assert_eq!(format_signed_price(-125), "-0.0125");
+    }
+
+    #[test]
+    fn cli_reports_version_and_rejects_ambiguous_inputs() {
+        assert!(matches!(
+            parse_args_from(["--version"].map(str::to_string).into_iter()),
+            Ok(CliAction::Version)
+        ));
+        assert!(parse_args_from(["one.itch", "two.itch"].map(str::to_string).into_iter()).is_err());
+        assert!(parse_args_from(
+            ["--generate", "out.itch", "input.itch"]
+                .map(str::to_string)
+                .into_iter()
+        )
+        .is_err());
     }
 }

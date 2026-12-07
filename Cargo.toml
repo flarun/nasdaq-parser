@@ -1,8 +1,12 @@
 [package]
 name = "nasdaq-parser"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
+rust-version = "1.82"
 description = "Zero-copy NASDAQ TotalView-ITCH 5.0 parser with per-symbol limit order book reconstruction"
+repository = "https://github.com/flarun/nasdaq-parser"
+readme = "README.md"
+keywords = ["nasdaq", "itch", "market-data", "order-book"]
 
 [dependencies]
 # We use memmap2 to read massive 10GB+ ITCH files without loading them into RAM

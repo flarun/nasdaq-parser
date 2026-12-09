@@ -3,11 +3,11 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       release_tag:
         description: Existing tag to build and publish
-        required: true
+        required: false
         type: string
 
 permissions:

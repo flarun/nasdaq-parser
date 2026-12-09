@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing tag to build and publish
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -71,8 +76,9 @@ jobs:
       - name: Checksum and publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           cd artifacts
           sha256sum nasdaq-parser-* > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" nasdaq-parser-* SHA256SUMS \
-            --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+          gh release create "$RELEASE_TAG" nasdaq-parser-* SHA256SUMS \
+            --verify-tag --generate-notes --title "$RELEASE_TAG"

@@ -51,6 +51,17 @@ pub fn encode(out: &mut Vec<u8>, ts_ns: u64, msg: &Message) {
             tail[1] = b'N'; // financial status: normal
             out.extend_from_slice(&tail);
         }
+        Message::SystemEvent(m) => {
+            put_header(out, b'S', 0, ts_ns);
+            out.push(m.event_code);
+        }
+        Message::StockTradingAction(m) => {
+            put_header(out, b'H', m.stock_locate, ts_ns);
+            out.extend_from_slice(&m.stock);
+            out.push(m.trading_state);
+            out.push(0);
+            out.extend_from_slice(&m.reason);
+        }
         Message::AddOrder(m) => {
             let ty = if m.attribution.is_some() { b'F' } else { b'A' };
             put_header(out, ty, m.stock_locate, ts_ns);

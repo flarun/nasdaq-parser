@@ -55,6 +55,12 @@ impl SymbolStats {
 #[derive(Debug, Default)]
 pub struct SymbolBook {
     pub stock: [u8; 8],
+    /// Most recent ITCH Stock Trading Action state, if observed.
+    pub trading_state: Option<u8>,
+    /// Reason associated with the most recent trading state.
+    pub trading_reason: [u8; 4],
+    /// Timestamp of the most recent trading state, in nanoseconds since midnight.
+    pub trading_status_timestamp_ns: Option<u64>,
     pub bids: BTreeMap<u32, Level>,
     pub asks: BTreeMap<u32, Level>,
     pub stats: SymbolStats,
@@ -104,7 +110,10 @@ impl SymbolBook {
     }
 
     fn is_active(&self) -> bool {
-        self.stock != [0u8; 8] || self.stats.adds > 0
+        self.stock != [0u8; 8]
+            || self.trading_state.is_some()
+            || self.stats.adds > 0
+            || self.stats.trades > 0
     }
 }
 
@@ -163,6 +172,20 @@ impl LimitOrderBook {
     /// Records the ticker for a stock locate (ITCH 'R' message).
     pub fn set_stock(&mut self, locate: u16, stock: [u8; 8]) {
         self.symbol_mut(locate).stock = stock;
+    }
+
+    /// Records the latest ITCH Stock Trading Action for a stock locate.
+    pub fn set_trading_status(
+        &mut self,
+        locate: u16,
+        state: u8,
+        reason: [u8; 4],
+        timestamp_ns: u64,
+    ) {
+        let symbol = self.symbol_mut(locate);
+        symbol.trading_state = Some(state);
+        symbol.trading_reason = reason;
+        symbol.trading_status_timestamp_ns = Some(timestamp_ns);
     }
 
     pub fn process_add_order(&mut self, order: Order) {

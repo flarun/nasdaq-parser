@@ -2,27 +2,60 @@
 //! Drives a [`LimitOrderBook`] from a raw ITCH 5.0 byte stream.
 
 use crate::book::{LimitOrderBook, Order};
-use crate::parser::{decode, Frames, Message};
+use crate::parser::{decode, supports_message_type, Frames, Message};
 
 /// Counters describing one replay run.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayStats {
     /// Every frame seen, including ones we do not model.
     pub messages: u64,
     pub stock_directory: u64,
+    pub system_events: u64,
+    pub trading_actions: u64,
     pub add_orders: u64,
     pub cancel_orders: u64,
     pub delete_orders: u64,
     pub execute_orders: u64,
     pub replace_orders: u64,
     pub trades: u64,
-    /// Frames of a type we do not model (system events, cross trades, ...)
-    /// or whose length did not match the spec.
+    /// Frames whose type is not modeled or whose supported type has an invalid length.
     pub ignored: u64,
+    /// Frames whose type is decoded by this crate but whose wire length is invalid.
+    pub malformed_messages: u64,
+    /// Count of frames for each byte-valued message type.
+    pub message_type_counts: [u64; 256],
+    /// Most recent system event code, if any.
+    pub last_system_event: Option<u8>,
+    /// Timestamp of the most recent system event, in nanoseconds since midnight.
+    pub last_system_event_timestamp_ns: Option<u64>,
     /// Modify/cancel/execute messages naming an order that is not on the book.
     pub unknown_order_refs: u64,
     /// True if the data ended in the middle of a frame.
     pub truncated: bool,
+}
+
+impl Default for ReplayStats {
+    fn default() -> Self {
+        Self {
+            messages: 0,
+            stock_directory: 0,
+            system_events: 0,
+            trading_actions: 0,
+            add_orders: 0,
+            cancel_orders: 0,
+            delete_orders: 0,
+            execute_orders: 0,
+            replace_orders: 0,
+            trades: 0,
+            ignored: 0,
+            malformed_messages: 0,
+            message_type_counts: [0; 256],
+            last_system_event: None,
+            last_system_event_timestamp_ns: None,
+            unknown_order_refs: 0,
+            truncated: false,
+        }
+    }
 }
 
 /// Replays a whole ITCH buffer into `book`.
@@ -46,9 +79,13 @@ where
 
     for frame in &mut frames {
         stats.messages += 1;
+        if let Some(&msg_type) = frame.first() {
+            stats.message_type_counts[msg_type as usize] += 1;
+        }
 
         match decode(frame) {
             Some(Message::AddOrder(m)) => {
+                book.set_stock(m.stock_locate, m.stock);
                 book.process_add_order(Order {
                     order_reference_number: m.order_reference_number,
                     shares: m.shares,
@@ -99,6 +136,7 @@ where
                 stats.replace_orders += 1;
             }
             Some(Message::Trade(m)) => {
+                book.set_stock(m.stock_locate, m.stock);
                 book.process_trade(m.stock_locate, m.price, m.shares);
                 stats.trades += 1;
             }
@@ -106,7 +144,25 @@ where
                 book.set_stock(m.stock_locate, m.stock);
                 stats.stock_directory += 1;
             }
-            None => stats.ignored += 1,
+            Some(Message::SystemEvent(m)) => {
+                stats.system_events += 1;
+                stats.last_system_event = Some(m.event_code);
+                stats.last_system_event_timestamp_ns = Some(m.timestamp_ns);
+            }
+            Some(Message::StockTradingAction(m)) => {
+                book.set_stock(m.stock_locate, m.stock);
+                book.set_trading_status(m.stock_locate, m.trading_state, m.reason, m.timestamp_ns);
+                stats.trading_actions += 1;
+            }
+            None => {
+                stats.ignored += 1;
+                if frame
+                    .first()
+                    .is_none_or(|msg_type| supports_message_type(*msg_type))
+                {
+                    stats.malformed_messages += 1;
+                }
+            }
         }
 
         if stats.messages >= next_report {
@@ -190,14 +246,15 @@ mod tests {
                 order_reference_number: 404,
             }),
         );
-        // A 12-byte system event ('S') frame: valid ITCH, but not modeled here.
+        // A 12-byte System Event ('S') frame.
         data.extend_from_slice(&[0, 12, b'S', 0, 0, 0, 0, 0, 0, 0, 0, 0, b'O', 0]);
         let mut book = LimitOrderBook::new();
         let stats = replay(&data, &mut book);
         assert_eq!(stats.messages, 2);
         assert_eq!(stats.delete_orders, 1);
         assert_eq!(stats.unknown_order_refs, 1);
-        assert_eq!(stats.ignored, 1);
+        assert_eq!(stats.system_events, 1);
+        assert_eq!(stats.ignored, 0);
         assert!(!stats.truncated);
     }
 
@@ -209,5 +266,51 @@ mod tests {
         let mut book = LimitOrderBook::new();
         replay_with_progress(&data, &mut book, 250, |s| seen.push(s.messages));
         assert_eq!(seen, vec![250, 500, 750, 1_000]);
+    }
+
+    #[test]
+    fn status_messages_and_malformed_types_are_audited() {
+        let mut data = Vec::new();
+        encode(
+            &mut data,
+            1,
+            &Message::SystemEvent(SystemEventMessage {
+                event_code: b'Q',
+                timestamp_ns: 1,
+            }),
+        );
+        encode(
+            &mut data,
+            2,
+            &Message::StockTradingAction(StockTradingActionMessage {
+                stock_locate: 3,
+                stock: *b"MSFT    ",
+                trading_state: b'H',
+                reason: *b"NEWS",
+                timestamp_ns: 2,
+            }),
+        );
+        data.extend_from_slice(&[0, 11, b'A', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        data.extend_from_slice(&[0, 12, b'Z', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+        let mut book = LimitOrderBook::new();
+        let stats = replay(&data, &mut book);
+
+        assert_eq!(stats.system_events, 1);
+        assert_eq!(stats.last_system_event, Some(b'Q'));
+        assert_eq!(stats.last_system_event_timestamp_ns, Some(1));
+        assert_eq!(stats.trading_actions, 1);
+        assert_eq!(stats.malformed_messages, 1);
+        assert_eq!(stats.ignored, 2);
+        assert_eq!(stats.message_type_counts[b'S' as usize], 1);
+        assert_eq!(stats.message_type_counts[b'H' as usize], 1);
+        assert_eq!(stats.message_type_counts[b'A' as usize], 1);
+        assert_eq!(stats.message_type_counts[b'Z' as usize], 1);
+        let symbol = book.symbol(3).unwrap();
+        assert_eq!(symbol.symbol(), "MSFT");
+        assert_eq!(symbol.trading_state, Some(b'H'));
+        assert_eq!(symbol.trading_reason, *b"NEWS");
+        assert_eq!(symbol.trading_status_timestamp_ns, Some(2));
+        book.verify().unwrap();
     }
 }

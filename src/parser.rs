@@ -17,6 +17,8 @@ pub const HEADER_LEN: usize = 11;
 /// Wire lengths (excluding the 2-byte frame prefix) of the supported messages.
 pub mod msg_len {
     pub const STOCK_DIRECTORY: usize = 39;
+    pub const SYSTEM_EVENT: usize = 12;
+    pub const STOCK_TRADING_ACTION: usize = 25;
     pub const ADD_ORDER: usize = 36;
     pub const ADD_ORDER_MPID: usize = 40;
     pub const ORDER_EXECUTED: usize = 31;
@@ -75,6 +77,23 @@ pub fn parse_header(bytes: &[u8]) -> MessageHeader {
 pub struct StockDirectoryMessage {
     pub stock_locate: u16,
     pub stock: [u8; 8], // 8-byte, space padded ASCII ticker
+}
+
+/// 'S' - System Event. The event code marks a market-session transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemEventMessage {
+    pub event_code: u8,
+    pub timestamp_ns: u64,
+}
+
+/// 'H' - Stock Trading Action. Informational security trading state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StockTradingActionMessage {
+    pub stock_locate: u16,
+    pub stock: [u8; 8],
+    pub trading_state: u8,
+    pub reason: [u8; 4],
+    pub timestamp_ns: u64,
 }
 
 /// 'A' - Add Order (no MPID) and 'F' - Add Order with MPID attribution.
@@ -142,6 +161,8 @@ pub struct TradeMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Message {
     StockDirectory(StockDirectoryMessage),
+    SystemEvent(SystemEventMessage),
+    StockTradingAction(StockTradingActionMessage),
     AddOrder(AddOrderMessage),
     OrderExecuted(OrderExecutedMessage),
     OrderExecutedWithPrice(OrderExecutedWithPriceMessage),
@@ -258,6 +279,40 @@ pub fn parse_stock_directory(bytes: &[u8]) -> StockDirectoryMessage {
     }
 }
 
+/// Parses the 12-byte 'S' System Event message.
+#[inline(always)]
+pub fn parse_system_event(bytes: &[u8]) -> SystemEventMessage {
+    SystemEventMessage {
+        event_code: bytes[11],
+        timestamp_ns: parse_header(bytes).timestamp_ns,
+    }
+}
+
+/// Parses the 25-byte 'H' Stock Trading Action message.
+#[inline(always)]
+pub fn parse_stock_trading_action(bytes: &[u8]) -> StockTradingActionMessage {
+    let mut stock = [0u8; 8];
+    stock.copy_from_slice(&bytes[11..19]);
+    let mut reason = [0u8; 4];
+    reason.copy_from_slice(&bytes[21..25]);
+
+    StockTradingActionMessage {
+        stock_locate: be_u16(bytes, 1),
+        stock,
+        trading_state: bytes[19],
+        reason,
+        timestamp_ns: parse_header(bytes).timestamp_ns,
+    }
+}
+
+/// Returns whether `msg_type` has a decoder in this crate.
+pub fn supports_message_type(msg_type: u8) -> bool {
+    matches!(
+        msg_type,
+        b'A' | b'C' | b'D' | b'E' | b'F' | b'H' | b'P' | b'R' | b'S' | b'U' | b'X'
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Checked decoding
 // ---------------------------------------------------------------------------
@@ -283,6 +338,10 @@ pub fn decode(msg: &[u8]) -> Option<Message> {
         (b'U', msg_len::ORDER_REPLACE) => Message::OrderReplace(parse_order_replace(msg)),
         (b'P', msg_len::TRADE) => Message::Trade(parse_trade(msg)),
         (b'R', msg_len::STOCK_DIRECTORY) => Message::StockDirectory(parse_stock_directory(msg)),
+        (b'S', msg_len::SYSTEM_EVENT) => Message::SystemEvent(parse_system_event(msg)),
+        (b'H', msg_len::STOCK_TRADING_ACTION) => {
+            Message::StockTradingAction(parse_stock_trading_action(msg))
+        }
         _ => return None,
     })
 }
@@ -354,6 +413,17 @@ mod tests {
             Message::StockDirectory(StockDirectoryMessage {
                 stock_locate: 7,
                 stock: *b"AAPL    ",
+            }),
+            Message::SystemEvent(SystemEventMessage {
+                event_code: b'Q',
+                timestamp_ns: 34_200_000_000_123,
+            }),
+            Message::StockTradingAction(StockTradingActionMessage {
+                stock_locate: 7,
+                stock: *b"AAPL    ",
+                trading_state: b'H',
+                reason: *b"NEWS",
+                timestamp_ns: 34_200_000_000_123,
             }),
             Message::AddOrder(AddOrderMessage {
                 stock_locate: 7,
@@ -436,8 +506,11 @@ mod tests {
         assert!(decode(&[b'A'; 35]).is_none());
         assert!(decode(&[b'A'; 37]).is_none());
         assert!(decode(&[b'D'; 20]).is_none());
-        assert!(decode(&[b'S'; 12]).is_none()); // system event: valid ITCH, not modeled
+        assert!(decode(&[b'S'; 11]).is_none());
+        assert!(decode(&[b'H'; 24]).is_none());
         assert!(decode(&[b'A'; 36]).is_some());
+        assert!(supports_message_type(b'S'));
+        assert!(!supports_message_type(b'Q'));
     }
 
     #[test]

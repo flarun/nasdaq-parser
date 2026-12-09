@@ -48,7 +48,7 @@ nasdaq-parser --version
     --capacity N         Pre-allocate room for N resting orders
                          (default: file size / 40, capped at 10,000,000)
     --verify             Cross-check all price levels against the raw orders
-    --strict             Fail on malformed/truncated messages or unknown order references
+    --strict             Fail on malformed/truncated input, unknown refs, or failed verification
     --export FILE        Export replay statistics and the full book (.json or .csv)
     --generate FILE      Write a synthetic ITCH stream instead of parsing
     --messages N         Message count for --generate (default: 5,000,000)

@@ -45,7 +45,8 @@ jobs:
       - name: Detect runner target
         id: target
         shell: bash
-        run: echo "triple=$(rustc -vV | sed -n 's/^host: //p')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "triple=$(rustc -vV | sed -n 's/^host: //p')" >> "$GITHUB_OUTPUT"
       - name: Build release binary
         shell: bash
         run: cargo build --locked --release --target "${{ steps.target.outputs.triple }}"
